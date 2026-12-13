@@ -1,0 +1,12 @@
+LIBERO/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+libero-env/
+*.log
+*.mp4
+*.avi
+.DS_Store

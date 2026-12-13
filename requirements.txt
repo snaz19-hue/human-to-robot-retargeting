@@ -1,0 +1,7 @@
+numpy>=1.26.4,<2.0
+numba
+llvmlite
+mujoco
+robosuite==1.4.0
+bddl
+easydict
