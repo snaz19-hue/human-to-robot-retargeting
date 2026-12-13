@@ -1,0 +1,14 @@
+{
+  "algo_name": "bc",
+  "experiment": {
+    "name": "franka_bowl_pick_place_bc",
+    "save": {
+      "enabled": true,
+      "every_n_epochs": 50
+    }
+  },
+  "train": {
+    "num_epochs": 100,
+    "batch_size": 64
+  }
+}
