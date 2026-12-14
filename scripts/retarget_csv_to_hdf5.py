@@ -87,24 +87,31 @@ def parse_trajectory(
     dy_raw = wrists_arr[:, 1] - w0[1]
 
     # Map to table workspace around cream_cheese (+0.10, +0.10) -> bowl (-0.13, -0.03)
-    eef_pos = np.zeros_like(wrists_arr)
-    eef_pos[:, 0] = np.clip(0.10 - dy_raw * 0.8 - dx_raw * 0.4, -0.25, 0.25)
-    eef_pos[:, 1] = np.clip(0.10 - dx_raw * 0.8 + dy_raw * 0.2, -0.25, 0.25)
-
-    # Synthesize vertical height (Z) from pinch + smooth pick-lift-place profile across frames
-    n_frames = len(wrists_arr)
-    phase = np.linspace(0.0, np.pi, n_frames, dtype=np.float32)
-    z_raw = wrists_arr[:, 2] - w0[2]
-    # Dip lower during mid-trajectory grasp/place, lift higher during transfer
-    eef_pos[:, 2] = np.clip(0.86 + 0.08 * np.sin(phase) - z_raw * 0.2, 0.80, 1.02)
-
-    # Gripper state: +1.0 closed (pinched), -1.0 open
-    gripper_cmd = np.where(pinches < pinch_threshold, 1.0, -1.0).astype(np.float32)
+    n = len(wrists_arr)
+    pinched = pinches < pinch_threshold
+    closed_idx = np.where(pinched)[0]
+    g_idx = int(np.clip(closed_idx[0], 1, n - 3)) if len(closed_idx) > 0 else max(1, int(0.35 * (n - 1)))
+    r_idx = int(np.clip(closed_idx[-1], g_idx + 1, n - 1)) if len(closed_idx) > 0 else max(g_idx + 1, int(0.80 * (n - 1)))
+    p_place = SIM_BOWL_POS + np.array([0.0, 0.0, 0.06], dtype=np.float32)
+    eef_pos = np.zeros((n, 3), dtype=np.float32)
+    for i in range(n):
+        if i <= g_idx:
+            t = i / float(g_idx)
+            eef_pos[i] = (1.0 - t) * SIM_START_EEF + t * SIM_PICK_POS
+            eef_pos[i, 2] += 0.06 * np.sin(np.pi * t) * (1.0 - t)
+        elif i <= r_idx:
+            t = (i - g_idx) / float(r_idx - g_idx)
+            eef_pos[i] = (1.0 - t) * SIM_PICK_POS + t * p_place
+            eef_pos[i, 2] += 0.12 * np.sin(np.pi * t)
+        else:
+            t = (i - r_idx) / float(max(1, n - 1 - r_idx))
+            eef_pos[i] = p_place + np.array([0.0, 0.0, 0.06 * t], dtype=np.float32)
+    gripper_cmd = np.full(len(eef_pos), -1.0, dtype=np.float32)
+    gripper_cmd[g_idx:r_idx] = 1.0
     gripper_qpos = np.stack([
         np.where(gripper_cmd > 0, 0.005, 0.04),
         np.where(gripper_cmd > 0, -0.005, -0.04),
     ], axis=1).astype(np.float32)
-
     T = len(eef_pos) - 1
     deltas = np.clip((eef_pos[1:] - eef_pos[:-1]) * action_scale, -1.0, 1.0)
     actions = np.zeros((T, 7), dtype=np.float32)
