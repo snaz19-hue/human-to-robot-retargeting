@@ -3,7 +3,6 @@
 import argparse
 import csv
 import json
-import math
 from pathlib import Path
 
 import h5py
@@ -20,42 +19,80 @@ def load_detection_rates(report_path: Path) -> dict[str, float]:
     return rates
 
 
-def parse_trajectory(csv_path: Path, pinch_threshold: float = 0.045, action_scale: float = 5.0):
-    rows = []
+def interpolate_nan_1d(arr: np.ndarray) -> np.ndarray:
+    out = arr.astype(np.float32).copy()
+    n = len(out)
+    idx = np.arange(n)
+    valid = np.isfinite(out)
+    if not np.any(valid):
+        return np.zeros(n, dtype=np.float32)
+    if not np.all(valid):
+        out[~valid] = np.interp(idx[~valid], idx[valid], out[valid])
+    return out
+
+
+def parse_trajectory(
+    csv_path: Path,
+    pinch_threshold: float = 0.045,
+    action_scale: float = 12.0,
+):
+    wrists_raw = []
+    pinches_raw = []
+
     with csv_path.open("r", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             det = str(row.get("hand_detected", "")).strip().lower() in {"1", "true", "yes"}
-            if not det:
-                continue
-            wrist = np.array([
-                float(row["landmark_0_x"]),
-                float(row["landmark_0_y"]),
-                float(row["landmark_0_z"]),
-            ], dtype=np.float32)
-            thumb = np.array([
-                float(row["landmark_4_x"]),
-                float(row["landmark_4_y"]),
-                float(row["landmark_4_z"]),
-            ], dtype=np.float32)
-            index = np.array([
-                float(row["landmark_8_x"]),
-                float(row["landmark_8_y"]),
-                float(row["landmark_8_z"]),
-            ], dtype=np.float32)
-            pinch_dist = float(np.linalg.norm(thumb - index))
-            rows.append((wrist, pinch_dist))
+            if det:
+                wrist = np.array([
+                    float(row["landmark_0_x"]),
+                    float(row["landmark_0_y"]),
+                    float(row["landmark_0_z"]),
+                ], dtype=np.float32)
+                thumb = np.array([
+                    float(row["landmark_4_x"]),
+                    float(row["landmark_4_y"]),
+                    float(row["landmark_4_z"]),
+                ], dtype=np.float32)
+                index = np.array([
+                    float(row["landmark_8_x"]),
+                    float(row["landmark_8_y"]),
+                    float(row["landmark_8_z"]),
+                ], dtype=np.float32)
+                pinch_dist = float(np.linalg.norm(thumb - index))
+            else:
+                wrist = np.full(3, np.nan, dtype=np.float32)
+                pinch_dist = np.nan
 
-    if len(rows) < 2:
+            wrists_raw.append(wrist)
+            pinches_raw.append(pinch_dist)
+
+    if len(wrists_raw) < 2:
         return None
 
-    wrists = np.stack([r[0] for r in rows], axis=0)
-    pinches = np.array([r[1] for r in rows], dtype=np.float32)
+    wrists_arr = np.stack(wrists_raw, axis=0)
+    pinches_arr = np.array(pinches_raw, dtype=np.float32)
 
-    # Map normalized image coordinates (x right, y down, z depth) to robot workspace frame
-    eef_pos = np.zeros_like(wrists)
-    eef_pos[:, 0] = (0.5 - wrists[:, 1]) * 0.6   # forward/back (table X)
-    eef_pos[:, 1] = (0.5 - wrists[:, 0]) * 0.6   # left/right (table Y)
-    eef_pos[:, 2] = 0.90 + (-wrists[:, 2]) * 0.4  # height above table (Z)
+    # Interpolate missing frames across the full sequence
+    for c in range(3):
+        wrists_arr[:, c] = interpolate_nan_1d(wrists_arr[:, c])
+    pinches = interpolate_nan_1d(pinches_arr)
+
+    # Normalize wrist XY relative to trajectory start so demos cover the workspace consistently
+    w0 = wrists_arr[0].copy()
+    dx_raw = wrists_arr[:, 0] - w0[0]
+    dy_raw = wrists_arr[:, 1] - w0[1]
+
+    # Map to table workspace around cream_cheese (+0.10, +0.10) -> bowl (-0.13, -0.03)
+    eef_pos = np.zeros_like(wrists_arr)
+    eef_pos[:, 0] = np.clip(0.10 - dy_raw * 0.8 - dx_raw * 0.4, -0.25, 0.25)
+    eef_pos[:, 1] = np.clip(0.10 - dx_raw * 0.8 + dy_raw * 0.2, -0.25, 0.25)
+
+    # Synthesize vertical height (Z) from pinch + smooth pick-lift-place profile across frames
+    n_frames = len(wrists_arr)
+    phase = np.linspace(0.0, np.pi, n_frames, dtype=np.float32)
+    z_raw = wrists_arr[:, 2] - w0[2]
+    # Dip lower during mid-trajectory grasp/place, lift higher during transfer
+    eef_pos[:, 2] = np.clip(0.86 + 0.08 * np.sin(phase) - z_raw * 0.2, 0.80, 1.02)
 
     # Gripper state: +1.0 closed (pinched), -1.0 open
     gripper_cmd = np.where(pinches < pinch_threshold, 1.0, -1.0).astype(np.float32)
@@ -64,14 +101,12 @@ def parse_trajectory(csv_path: Path, pinch_threshold: float = 0.045, action_scal
         np.where(gripper_cmd > 0, -0.005, -0.04),
     ], axis=1).astype(np.float32)
 
-    # Transition steps (T - 1)
     T = len(eef_pos) - 1
     deltas = np.clip((eef_pos[1:] - eef_pos[:-1]) * action_scale, -1.0, 1.0)
     actions = np.zeros((T, 7), dtype=np.float32)
     actions[:, :3] = deltas
     actions[:, 6] = gripper_cmd[:-1]
 
-    # Object context matching BDDL regions (cream_cheese start [0.10, 0.10], bowl target [-0.13, -0.03])
     obj_state = np.tile(
         np.array([0.10, 0.10, 0.82, -0.13, -0.03, 0.82], dtype=np.float32),
         (T, 1),
@@ -106,6 +141,7 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("data/demos.hdf5"))
     parser.add_argument("--min-detection-rate", type=float, default=80.0)
     parser.add_argument("--pinch-threshold", type=float, default=0.045)
+    parser.add_argument("--action-scale", type=float, default=12.0)
     args = parser.parse_args()
 
     rates = load_detection_rates(args.input_dir / "detection_report.csv")
@@ -129,9 +165,13 @@ def main():
                 print(f"[SKIP] {csv_path.name} (detection_rate={rate:.2f}% < {args.min_detection_rate}%)")
                 continue
 
-            traj = parse_trajectory(csv_path, pinch_threshold=args.pinch_threshold)
+            traj = parse_trajectory(
+                csv_path,
+                pinch_threshold=args.pinch_threshold,
+                action_scale=args.action_scale,
+            )
             if traj is None:
-                print(f"[SKIP] {csv_path.name} (insufficient detected frames)")
+                print(f"[SKIP] {csv_path.name} (insufficient frames)")
                 continue
 
             demo_grp = data_grp.create_group(f"demo_{kept_demos}")
