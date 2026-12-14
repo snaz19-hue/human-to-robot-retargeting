@@ -146,12 +146,17 @@ def main():
 
             eef_disp = float(np.linalg.norm(end_eef - start_eef))
             mean_grip = float(np.mean(gripper_cmds)) if gripper_cmds else 0.0
+            c_pos = np.asarray(obs.get("cream_cheese_1_pos", [0.109, 0.107, 0.935]), dtype=np.float32).reshape(-1)[:3]
+            b_pos = np.asarray(obs.get("akita_black_bowl_1_pos", [-0.088, -0.040, 0.970]), dtype=np.float32).reshape(-1)[:3]
+            d_cheese = float(np.linalg.norm(end_eef - c_pos))
+            d_bowl = float(np.linalg.norm(end_eef - b_pos))
             successes += int(ep_success)
             total_rewards.append(ep_reward)
             print(
                 f"Episode {ep + 1}/{args.episodes}: "
                 f"reward={ep_reward:.3f} success={ep_success} "
-                f"eef_disp={eef_disp:.3f}m mean_grip={mean_grip:+.2f}"
+                f"eef_disp={eef_disp:.3f}m mean_grip={mean_grip:+.2f} "
+                f"end_eef={np.round(end_eef, 3).tolist()} d_cheese={d_cheese:.3f}m d_bowl={d_bowl:.3f}m"
             )
     finally:
         env.close()

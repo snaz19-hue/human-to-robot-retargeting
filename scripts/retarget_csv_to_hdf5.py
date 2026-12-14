@@ -8,6 +8,10 @@ from pathlib import Path
 import h5py
 import numpy as np
 
+SIM_START_EEF = np.array([-0.208, 0.000, 1.173], dtype=np.float32)
+SIM_PICK_POS = np.array([0.109, 0.107, 0.935], dtype=np.float32)
+SIM_BOWL_POS = np.array([-0.088, -0.040, 0.970], dtype=np.float32)
+
 
 def load_detection_rates(report_path: Path) -> dict[str, float]:
     rates = {}
@@ -34,7 +38,7 @@ def interpolate_nan_1d(arr: np.ndarray) -> np.ndarray:
 def parse_trajectory(
     csv_path: Path,
     pinch_threshold: float = 0.045,
-    action_scale: float = 12.0,
+    action_scale: float = 14.0,
 ):
     wrists_raw = []
     pinches_raw = []
@@ -108,7 +112,7 @@ def parse_trajectory(
     actions[:, 6] = gripper_cmd[:-1]
 
     obj_state = np.tile(
-        np.array([0.10, 0.10, 0.82, -0.13, -0.03, 0.82], dtype=np.float32),
+        np.array([0.109, 0.107, 0.935, -0.088, -0.040, 0.970], dtype=np.float32),
         (T, 1),
     )
     next_obj_state = obj_state.copy()
