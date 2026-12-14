@@ -10,3 +10,6 @@ libero-env/
 *.mp4
 *.avi
 .DS_Store
+data/raw/
+checkpoints/
+data/demos.hdf5
