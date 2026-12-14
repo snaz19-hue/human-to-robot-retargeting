@@ -127,11 +127,16 @@ def main():
 
             ep_reward = 0.0
             ep_success = False
+            start_eef = np.asarray(obs["robot0_eef_pos"], dtype=np.float32).reshape(-1)[:3].copy()
+            end_eef = start_eef.copy()
+            gripper_cmds = []
 
             for _ in range(args.max_steps):
                 policy_obs = build_policy_obs(obs)
                 action = predict_action(policy, policy_obs)
+                gripper_cmds.append(float(action[6]))
                 obs, reward, done, info = env.step(action)
+                end_eef = np.asarray(obs["robot0_eef_pos"], dtype=np.float32).reshape(-1)[:3].copy()
 
                 ep_reward += float(reward)
                 if bool(info.get("success", False)) or float(reward) >= 1.0:
@@ -139,11 +144,14 @@ def main():
                 if done or ep_success:
                     break
 
+            eef_disp = float(np.linalg.norm(end_eef - start_eef))
+            mean_grip = float(np.mean(gripper_cmds)) if gripper_cmds else 0.0
             successes += int(ep_success)
             total_rewards.append(ep_reward)
             print(
                 f"Episode {ep + 1}/{args.episodes}: "
-                f"reward={ep_reward:.3f} success={ep_success}"
+                f"reward={ep_reward:.3f} success={ep_success} "
+                f"eef_disp={eef_disp:.3f}m mean_grip={mean_grip:+.2f}"
             )
     finally:
         env.close()
