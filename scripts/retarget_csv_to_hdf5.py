@@ -90,8 +90,12 @@ def parse_trajectory(
     n = len(wrists_arr)
     pinched = pinches < pinch_threshold
     closed_idx = np.where(pinched)[0]
-    g_idx = int(np.clip(closed_idx[0], 1, n - 3)) if len(closed_idx) > 0 else max(1, int(0.35 * (n - 1)))
-    r_idx = int(np.clip(closed_idx[-1], g_idx + 1, n - 1)) if len(closed_idx) > 0 else max(g_idx + 1, int(0.80 * (n - 1)))
+    if len(closed_idx) >= 2:
+        g_idx = int(np.clip(closed_idx[0], max(1, int(0.25 * (n - 1))), max(2, int(0.55 * (n - 1)))))
+        r_idx = int(np.clip(closed_idx[-1], g_idx + 1, max(g_idx + 2, int(0.85 * (n - 1)))))
+    else:
+        g_idx = max(1, int(0.40 * (n - 1)))
+        r_idx = max(g_idx + 1, int(0.80 * (n - 1)))
     p_place = SIM_BOWL_POS + np.array([0.0, 0.0, 0.06], dtype=np.float32)
     eef_pos = np.zeros((n, 3), dtype=np.float32)
     for i in range(n):
@@ -118,11 +122,11 @@ def parse_trajectory(
     actions[:, :3] = deltas
     actions[:, 6] = gripper_cmd[:-1]
 
-    obj_state = np.tile(
-        np.array([0.109, 0.107, 0.935, -0.088, -0.040, 0.970], dtype=np.float32),
-        (T, 1),
-    )
-    next_obj_state = obj_state.copy()
+    base_obj = np.array([0.109, 0.107, 0.935, -0.088, -0.040, 0.970], dtype=np.float32)
+    phase_curr = np.linspace(0.0, max(0.0, (T - 1) / float(max(1, T))), T, dtype=np.float32)[:, None]
+    phase_next = np.linspace(1.0 / float(max(1, T)), 1.0, T, dtype=np.float32)[:, None]
+    obj_state = np.concatenate([np.tile(base_obj, (T, 1)), phase_curr], axis=1).astype(np.float32)
+    next_obj_state = np.concatenate([np.tile(base_obj, (T, 1)), phase_next], axis=1).astype(np.float32)
 
     rewards = np.zeros(T, dtype=np.float32)
     rewards[-1] = 1.0

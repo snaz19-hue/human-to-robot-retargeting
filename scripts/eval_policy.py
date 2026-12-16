@@ -20,7 +20,7 @@ from robomimic.utils.file_utils import policy_from_checkpoint
 from libero.libero.envs import OffScreenRenderEnv
 
 
-def build_policy_obs(env_obs: dict) -> dict:
+def build_policy_obs(env_obs: dict, phase: float = 0.0) -> dict:
     """Build low-dim observation dict matching trained robomimic BC keys."""
     eef_pos = np.asarray(env_obs["robot0_eef_pos"], dtype=np.float32).reshape(-1)[:3]
 
@@ -35,7 +35,8 @@ def build_policy_obs(env_obs: dict) -> dict:
     bowl_pos = np.asarray(
         env_obs.get("akita_black_bowl_1_pos", [-0.13, -0.03, 0.82]), dtype=np.float32
     ).reshape(-1)[:3]
-    obj_vec = np.concatenate([cheese_pos, bowl_pos], axis=0).astype(np.float32)
+    phase_arr = np.array([np.clip(phase, 0.0, 1.0)], dtype=np.float32)
+    obj_vec = np.concatenate([cheese_pos, bowl_pos, phase_arr], axis=0).astype(np.float32)
 
     return {
         "robot0_eef_pos": eef_pos,
@@ -131,8 +132,10 @@ def main():
             end_eef = start_eef.copy()
             gripper_cmds = []
 
-            for _ in range(args.max_steps):
-                policy_obs = build_policy_obs(obs)
+            denom = float(max(1, args.max_steps - 1))
+            for step_idx in range(args.max_steps):
+                phase = step_idx / denom
+                policy_obs = build_policy_obs(obs, phase=phase)
                 action = predict_action(policy, policy_obs)
                 gripper_cmds.append(float(action[6]))
                 obs, reward, done, info = env.step(action)
