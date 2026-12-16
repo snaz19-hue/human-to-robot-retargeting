@@ -39,9 +39,9 @@ def build_policy_obs(env_obs: dict, phase: float = 0.0) -> dict:
     rel_cheese = (cheese_pos - eef_pos).astype(np.float32)
     rel_bowl = (bowl_pos - eef_pos).astype(np.float32)
     phase_arr = np.array([np.clip(phase, 0.0, 1.0)], dtype=np.float32)
-    obj_vec = np.concatenate(
-        [cheese_pos, bowl_pos, rel_cheese, rel_bowl, phase_arr], axis=0
-    ).astype(np.float32)
+    obj_vec = np.concatenate([rel_cheese, rel_bowl, phase_arr], axis=0).astype(
+        np.float32
+    )
 
     return {
         "robot0_eef_pos": eef_pos,
