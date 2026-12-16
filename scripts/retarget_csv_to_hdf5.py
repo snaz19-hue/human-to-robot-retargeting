@@ -10,7 +10,10 @@ import numpy as np
 
 SIM_START_EEF = np.array([-0.208, 0.000, 1.173], dtype=np.float32)
 SIM_PICK_POS = np.array([0.109, 0.107, 0.935], dtype=np.float32)
-SIM_BOWL_POS = np.array([-0.088, -0.040, 0.970], dtype=np.float32)
+SIM_CHEESE_POS = np.array([0.109, 0.107, 0.909], dtype=np.float32)
+SIM_BOWL_POS = np.array([-0.088, -0.040, 0.898], dtype=np.float32)
+# Direct simulator replay only reached the pick target when this scale was 80.
+DEFAULT_ACTION_SCALE = 80.0
 
 
 def load_detection_rates(report_path: Path) -> dict[str, float]:
@@ -38,7 +41,7 @@ def interpolate_nan_1d(arr: np.ndarray) -> np.ndarray:
 def parse_trajectory(
     csv_path: Path,
     pinch_threshold: float = 0.045,
-    action_scale: float = 14.0,
+    action_scale: float = DEFAULT_ACTION_SCALE,
 ):
     wrists_raw = []
     pinches_raw = []
@@ -91,20 +94,33 @@ def parse_trajectory(
     pinched = pinches < pinch_threshold
     closed_idx = np.where(pinched)[0]
     if len(closed_idx) >= 2:
-        g_idx = int(np.clip(closed_idx[0], max(1, int(0.25 * (n - 1))), max(2, int(0.55 * (n - 1)))))
-        r_idx = int(np.clip(closed_idx[-1], g_idx + 1, max(g_idx + 2, int(0.85 * (n - 1)))))
+        g_min = max(1, int(0.25 * (n - 1)))
+        g_max = max(g_min, int(0.40 * (n - 1)))
+        g_idx = int(np.clip(closed_idx[0], g_min, g_max))
+        r_min = max(g_idx + 1, int(0.75 * (n - 1)))
+        r_max = max(r_min, int(0.85 * (n - 1)))
+        r_idx = int(np.clip(closed_idx[-1], r_min, r_max))
     else:
         g_idx = max(1, int(0.40 * (n - 1)))
         r_idx = max(g_idx + 1, int(0.80 * (n - 1)))
     p_place = SIM_BOWL_POS + np.array([0.0, 0.0, 0.06], dtype=np.float32)
+    pick_approach = SIM_PICK_POS + np.array([0.0, 0.0, 0.10], dtype=np.float32)
+    approach_idx = max(1, int(0.70 * g_idx))
+    grasp_hold_idx = min(
+        r_idx - 1, g_idx + max(4, int(0.04 * (n - 1)))
+    )
     eef_pos = np.zeros((n, 3), dtype=np.float32)
     for i in range(n):
-        if i <= g_idx:
-            t = i / float(g_idx)
-            eef_pos[i] = (1.0 - t) * SIM_START_EEF + t * SIM_PICK_POS
-            eef_pos[i, 2] += 0.06 * np.sin(np.pi * t) * (1.0 - t)
+        if i <= approach_idx:
+            t = i / float(approach_idx)
+            eef_pos[i] = (1.0 - t) * SIM_START_EEF + t * pick_approach
+        elif i <= g_idx:
+            t = (i - approach_idx) / float(g_idx - approach_idx)
+            eef_pos[i] = (1.0 - t) * pick_approach + t * SIM_PICK_POS
+        elif i <= grasp_hold_idx:
+            eef_pos[i] = SIM_PICK_POS
         elif i <= r_idx:
-            t = (i - g_idx) / float(r_idx - g_idx)
+            t = (i - grasp_hold_idx) / float(r_idx - grasp_hold_idx)
             eef_pos[i] = (1.0 - t) * SIM_PICK_POS + t * p_place
             eef_pos[i, 2] += 0.12 * np.sin(np.pi * t)
         else:
@@ -122,11 +138,22 @@ def parse_trajectory(
     actions[:, :3] = deltas
     actions[:, 6] = gripper_cmd[:-1]
 
-    base_obj = np.array([0.109, 0.107, 0.935, -0.088, -0.040, 0.970], dtype=np.float32)
+    cheese_arr = np.tile(SIM_CHEESE_POS, (T, 1)).astype(np.float32)
+    bowl_arr = np.tile(SIM_BOWL_POS, (T, 1)).astype(np.float32)
+    eef_curr = eef_pos[:-1]
+    eef_next = eef_pos[1:]
+    rel_cheese_curr = (cheese_arr - eef_curr).astype(np.float32)
+    rel_bowl_curr = (bowl_arr - eef_curr).astype(np.float32)
+    rel_cheese_next = (cheese_arr - eef_next).astype(np.float32)
+    rel_bowl_next = (bowl_arr - eef_next).astype(np.float32)
     phase_curr = np.linspace(0.0, max(0.0, (T - 1) / float(max(1, T))), T, dtype=np.float32)[:, None]
     phase_next = np.linspace(1.0 / float(max(1, T)), 1.0, T, dtype=np.float32)[:, None]
-    obj_state = np.concatenate([np.tile(base_obj, (T, 1)), phase_curr], axis=1).astype(np.float32)
-    next_obj_state = np.concatenate([np.tile(base_obj, (T, 1)), phase_next], axis=1).astype(np.float32)
+    obj_state = np.concatenate(
+        [cheese_arr, bowl_arr, rel_cheese_curr, rel_bowl_curr, phase_curr], axis=1
+    ).astype(np.float32)
+    next_obj_state = np.concatenate(
+        [cheese_arr, bowl_arr, rel_cheese_next, rel_bowl_next, phase_next], axis=1
+    ).astype(np.float32)
 
     rewards = np.zeros(T, dtype=np.float32)
     rewards[-1] = 1.0
@@ -156,7 +183,7 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("data/demos.hdf5"))
     parser.add_argument("--min-detection-rate", type=float, default=80.0)
     parser.add_argument("--pinch-threshold", type=float, default=0.045)
-    parser.add_argument("--action-scale", type=float, default=12.0)
+    parser.add_argument("--action-scale", type=float, default=DEFAULT_ACTION_SCALE)
     args = parser.parse_args()
 
     rates = load_detection_rates(args.input_dir / "detection_report.csv")

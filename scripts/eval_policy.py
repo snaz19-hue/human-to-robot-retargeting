@@ -1,6 +1,7 @@
 """Independent policy evaluation entry point for LIBERO rollouts."""
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -35,8 +36,12 @@ def build_policy_obs(env_obs: dict, phase: float = 0.0) -> dict:
     bowl_pos = np.asarray(
         env_obs.get("akita_black_bowl_1_pos", [-0.13, -0.03, 0.82]), dtype=np.float32
     ).reshape(-1)[:3]
+    rel_cheese = (cheese_pos - eef_pos).astype(np.float32)
+    rel_bowl = (bowl_pos - eef_pos).astype(np.float32)
     phase_arr = np.array([np.clip(phase, 0.0, 1.0)], dtype=np.float32)
-    obj_vec = np.concatenate([cheese_pos, bowl_pos, phase_arr], axis=0).astype(np.float32)
+    obj_vec = np.concatenate(
+        [cheese_pos, bowl_pos, rel_cheese, rel_bowl, phase_arr], axis=0
+    ).astype(np.float32)
 
     return {
         "robot0_eef_pos": eef_pos,
@@ -98,6 +103,11 @@ def parse_args():
         default=0,
         help="Base random seed.",
     )
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="Log per-step policy actions, object motion, and gripper contact evidence.",
+    )
     return parser.parse_args()
 
 
@@ -116,6 +126,15 @@ def main():
         camera_heights=128,
         camera_widths=128,
     )
+    trace_cheese = None
+    if args.trace:
+        trace_cheese = next(
+            (obj for obj in env.env.objects if obj.name == "cream_cheese_1"),
+            None,
+        )
+        if trace_cheese is None:
+            env.close()
+            raise RuntimeError("Could not find cream_cheese_1 in the simulation objects.")
 
     successes = 0
     total_rewards = []
@@ -124,22 +143,97 @@ def main():
         for ep in range(args.episodes):
             env.seed(args.seed + ep)
             obs = env.reset()
+            # Let the randomized objects settle before building policy observations.
+            for _ in range(2):
+                obs, _, _, _ = env.step(np.zeros(7, dtype=np.float32))
             policy.start_episode()
 
             ep_reward = 0.0
             ep_success = False
             start_eef = np.asarray(obs["robot0_eef_pos"], dtype=np.float32).reshape(-1)[:3].copy()
             end_eef = start_eef.copy()
+            start_cheese = np.asarray(
+                obs["cream_cheese_1_pos"], dtype=np.float32
+            ).reshape(-1)[:3].copy()
             gripper_cmds = []
+            cheese_goal = np.asarray(
+                obs["cream_cheese_1_pos"], dtype=np.float32
+            ).reshape(-1)[:3]
+            init_d_cheese = max(1e-4, float(np.linalg.norm(cheese_goal - start_eef)))
+            reached_pick = False
+            pick_step = 0
 
-            denom = float(max(1, args.max_steps - 1))
             for step_idx in range(args.max_steps):
-                phase = step_idx / denom
+                curr_eef = np.asarray(obs["robot0_eef_pos"], dtype=np.float32).reshape(-1)[:3]
+                c_pos = np.asarray(obs["cream_cheese_1_pos"], dtype=np.float32).reshape(-1)[:3]
+                d_c = float(np.linalg.norm(c_pos - curr_eef))
+                if not reached_pick and d_c < 0.07:
+                    reached_pick = True
+                    pick_step = step_idx
+                if not reached_pick:
+                    reach_frac = float(np.clip(1.0 - (d_c / init_d_cheese), 0.0, 1.0))
+                    phase = 0.45 * reach_frac
+                else:
+                    trans_frac = float(
+                        np.clip(
+                            (step_idx - pick_step)
+                            / float(max(1, args.max_steps - 1 - pick_step)),
+                            0.0,
+                            1.0,
+                        )
+                    )
+                    phase = 0.45 + 0.55 * trans_frac
                 policy_obs = build_policy_obs(obs, phase=phase)
                 action = predict_action(policy, policy_obs)
                 gripper_cmds.append(float(action[6]))
                 obs, reward, done, info = env.step(action)
                 end_eef = np.asarray(obs["robot0_eef_pos"], dtype=np.float32).reshape(-1)[:3].copy()
+                if args.trace:
+                    cheese_pos = np.asarray(
+                        obs["cream_cheese_1_pos"], dtype=np.float32
+                    ).reshape(-1)[:3]
+                    bowl_pos = np.asarray(
+                        obs["akita_black_bowl_1_pos"], dtype=np.float32
+                    ).reshape(-1)[:3]
+                    gripper_qpos = np.asarray(
+                        obs["robot0_gripper_qpos"], dtype=np.float32
+                    ).reshape(-1)[:2]
+                    cheese_contacts = env.env.get_contacts(trace_cheese)
+                    robot_contact = env.env.check_contact(
+                        trace_cheese, env.robots[0].gripper
+                    )
+                    left_contact = bool(
+                        any("finger1" in name for name in cheese_contacts)
+                    )
+                    right_contact = bool(
+                        any("finger2" in name for name in cheese_contacts)
+                    )
+                    gripper_closed = bool(
+                        gripper_qpos[0] <= 0.02 and gripper_qpos[1] >= -0.02
+                    )
+                    lifted = bool(cheese_pos[2] - start_cheese[2] >= 0.02)
+                    moved = bool(
+                        np.linalg.norm(cheese_pos[:2] - start_cheese[:2]) >= 0.02
+                    )
+                    trace_row = {
+                        "step": step_idx,
+                        "phase": round(phase, 4),
+                        "robot0_eef_pos": np.round(end_eef, 5).tolist(),
+                        "cream_cheese_1_pos": np.round(cheese_pos, 5).tolist(),
+                        "akita_black_bowl_1_pos": np.round(bowl_pos, 5).tolist(),
+                        "d_cheese": round(float(np.linalg.norm(end_eef - cheese_pos)), 5),
+                        "predicted_action_xyz": np.round(action[:3], 5).tolist(),
+                        "predicted_action_gripper": round(float(action[6]), 5),
+                        "robot0_gripper_qpos": np.round(gripper_qpos, 5).tolist(),
+                        "contact": bool(robot_contact),
+                        "left_finger_contact": left_contact,
+                        "right_finger_contact": right_contact,
+                        "gripper_closed": gripper_closed,
+                        "grasped": bool(left_contact and right_contact and lifted),
+                        "lifted": lifted,
+                        "moved": moved,
+                    }
+                    print(f"TRACE {json.dumps(trace_row, separators=(',', ':'))}")
 
                 ep_reward += float(reward)
                 if bool(info.get("success", False)) or float(reward) >= 1.0:
