@@ -9,8 +9,13 @@ libero-env/
 *.log
 *.mp4
 *.avi
+!assets/seed0_success.mp4
 .DS_Store
+repo_inspect.txt
 data/raw/
 checkpoints/
 data/demos.hdf5
 data/demos_closed_loop.hdf5
+data/demos_closed_loop_phase172.hdf5
+data/demos_closed_loop_phase172_train100.hdf5
+.vscode/

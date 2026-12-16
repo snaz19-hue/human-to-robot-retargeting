@@ -6,6 +6,8 @@ import os
 import sys
 from pathlib import Path
 
+import cv2
+
 # Set headless OSMesa rendering before importing robosuite / libero
 os.environ.setdefault("MUJOCO_GL", "osmesa")
 os.environ.setdefault("PYOPENGL_PLATFORM", "osmesa")
@@ -19,6 +21,10 @@ import numpy as np
 import torch
 from robomimic.utils.file_utils import policy_from_checkpoint
 from libero.libero.envs import OffScreenRenderEnv
+from phase_schedule import phase_for_step
+from robomimic_compat import enable_broadcast_observation_normalization
+
+enable_broadcast_observation_normalization()
 
 
 def build_policy_obs(env_obs: dict, phase: float = 0.0) -> dict:
@@ -52,11 +58,7 @@ def build_policy_obs(env_obs: dict, phase: float = 0.0) -> dict:
 
 def predict_action(policy, policy_obs: dict) -> np.ndarray:
     """Run RolloutPolicy inference and return a clipped 7-DoF action."""
-    try:
-        raw_action = policy(ob=policy_obs)
-    except Exception:
-        batched_obs = {k: v[None, ...] for k, v in policy_obs.items()}
-        raw_action = policy(ob=batched_obs)
+    raw_action = policy(ob=policy_obs)
 
     if isinstance(raw_action, torch.Tensor):
         raw_action = raw_action.detach().cpu().numpy()
@@ -128,6 +130,24 @@ def parse_args():
         action="store_true",
         help="After a bilateral grasp, apply verified-orientation, feedback-guided transport.",
     )
+    parser.add_argument(
+        "--episode",
+        type=int,
+        default=None,
+        help="Evaluate only this episode index (the environment seed is seed + episode).",
+    )
+    parser.add_argument(
+        "--video",
+        type=Path,
+        default=None,
+        help="Write the selected episode agentview rollout to an MP4 file.",
+    )
+    parser.add_argument(
+        "--video-fps",
+        type=int,
+        default=20,
+        help="Frames per second for --video.",
+    )
     return parser.parse_args()
 
 
@@ -160,13 +180,31 @@ def main():
     total_rewards = []
 
     try:
-        for ep in range(args.episodes):
+        episode_indices = (
+            [args.episode] if args.episode is not None else list(range(args.episodes))
+        )
+        if args.video is not None:
+            args.video.parent.mkdir(parents=True, exist_ok=True)
+        for ep in episode_indices:
             env.seed(args.seed + ep)
             obs = env.reset()
             # Let the randomized objects settle before building policy observations.
             for _ in range(2):
                 obs, _, _, _ = env.step(np.zeros(7, dtype=np.float32))
             policy.start_episode()
+
+            video_writer = None
+            if args.video is not None:
+                frame = env.sim.render(
+                    height=256, width=256, camera_name="agentview"
+                )[::-1]
+                fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                video_writer = cv2.VideoWriter(
+                    str(args.video), fourcc, float(args.video_fps), (256, 256)
+                )
+                if not video_writer.isOpened():
+                    raise RuntimeError(f"Could not open video writer: {args.video}")
+                video_writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
 
             ep_reward = 0.0
             ep_success = False
@@ -182,7 +220,7 @@ def main():
             transport_settle_steps = 0
 
             for step_idx in range(args.max_steps):
-                phase = float(step_idx / max(1, args.max_steps - 1))
+                phase = phase_for_step(step_idx)
                 policy_obs = build_policy_obs(obs, phase=phase)
                 action = predict_action(policy, policy_obs)
                 predicted_action = action.copy()
@@ -249,6 +287,11 @@ def main():
                         )
                 gripper_cmds.append(float(action[6]))
                 obs, reward, done, info = env.step(action)
+                if video_writer is not None:
+                    frame = env.sim.render(
+                        height=256, width=256, camera_name="agentview"
+                    )[::-1]
+                    video_writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
                 end_eef = np.asarray(obs["robot0_eef_pos"], dtype=np.float32).reshape(-1)[:3].copy()
                 if (
                     args.scripted_transport
@@ -333,14 +376,21 @@ def main():
                 f"eef_disp={eef_disp:.3f}m mean_grip={mean_grip:+.2f} "
                 f"end_eef={np.round(end_eef, 3).tolist()} d_cheese={d_cheese:.3f}m d_bowl={d_bowl:.3f}m"
             )
+            if video_writer is not None:
+                video_writer.release()
     finally:
         env.close()
 
     mean_reward = float(np.mean(total_rewards)) if total_rewards else 0.0
-    success_rate = (successes / args.episodes * 100.0) if args.episodes > 0 else 0.0
+    evaluation_count = len(episode_indices)
+    success_rate = (
+        successes / evaluation_count * 100.0
+        if evaluation_count > 0
+        else 0.0
+    )
     print(
-        f"\nSummary ({args.episodes} episodes): "
-        f"success_rate={success_rate:.1f}% ({successes}/{args.episodes}), "
+        f"\nSummary ({evaluation_count} episodes): "
+        f"success_rate={success_rate:.1f}% ({successes}/{evaluation_count}), "
         f"mean_reward={mean_reward:.3f}"
     )
 

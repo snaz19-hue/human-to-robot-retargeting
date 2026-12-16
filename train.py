@@ -50,6 +50,7 @@ def main():
 
     from robomimic.config import config_factory
     from robomimic.scripts.train import train as run_robomimic_train
+    from scripts.robomimic_compat import enable_broadcast_observation_normalization
     import json
 
     with open(args.config, "r", encoding="utf-8") as f:
@@ -59,6 +60,9 @@ def main():
     with config.unlocked():
         config.update(ext_cfg)
         config.train.data = str(args.dataset)
+
+    if config.train.hdf5_normalize_obs:
+        enable_broadcast_observation_normalization()
 
     run_robomimic_train(config, device="cpu")
 

@@ -1,7 +1,12 @@
 {
   "algo_name": "bc",
+  "algo": {
+    "rnn": {
+      "enabled": true
+    }
+  },
   "experiment": {
-    "name": "franka_bowl_pick_place_bc",
+    "name": "franka_bowl_pick_place_bc_phase172_rnn_norm_broadcast",
     "save": {
       "enabled": true,
       "every_n_epochs": 50
@@ -14,7 +19,8 @@
     "output_dir": "checkpoints",
     "num_epochs": 100,
     "batch_size": 32,
-    "seq_length": 1
+    "seq_length": 10,
+    "hdf5_normalize_obs": true
   },
   "observation": {
     "modalities": {

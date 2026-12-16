@@ -17,6 +17,7 @@ if LIBERO_DIR.exists() and str(LIBERO_DIR) not in sys.path:
 import h5py
 import numpy as np
 from libero.libero.envs import OffScreenRenderEnv
+from phase_schedule import phase_for_step
 from retarget_csv_to_hdf5 import (
     SIM_CHEESE_POS,
     SIM_PICK_POS,
@@ -182,11 +183,18 @@ def save_demos(path, episodes):
                 continue
             states = episode["states"]
             steps = len(actions)
+            phase = np.array(
+                [phase_for_step(step) for step in range(steps)], dtype=np.float32
+            )
+            next_phase = np.array(
+                [phase_for_step(step + 1) for step in range(steps)],
+                dtype=np.float32,
+            )
             obs = observations_from_states(
-                states[:-1], np.arange(steps, dtype=np.float32) / float(steps)
+                states[:-1], phase
             )
             next_obs = observations_from_states(
-                states[1:], np.arange(1, steps + 1, dtype=np.float32) / float(steps)
+                states[1:], next_phase
             )
             demo = data.create_group(f"demo_{index}")
             demo.attrs["num_samples"] = steps
@@ -211,7 +219,11 @@ def save_demos(path, episodes):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bddl", type=Path, default=REPO_ROOT / "assets/custom_bowl_pick_place.bddl")
-    parser.add_argument("--output", type=Path, default=REPO_ROOT / "data/demos_closed_loop.hdf5")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=REPO_ROOT / "data/demos_closed_loop_phase172.hdf5",
+    )
     parser.add_argument("--episodes", type=int, default=17)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
