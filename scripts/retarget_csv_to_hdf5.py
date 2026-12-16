@@ -149,10 +149,24 @@ def parse_trajectory(
     phase_curr = np.linspace(0.0, max(0.0, (T - 1) / float(max(1, T))), T, dtype=np.float32)[:, None]
     phase_next = np.linspace(1.0 / float(max(1, T)), 1.0, T, dtype=np.float32)[:, None]
     obj_state = np.concatenate(
-        [rel_cheese_curr, rel_bowl_curr, phase_curr], axis=1
+        [
+            cheese_arr,
+            bowl_arr,
+            rel_cheese_curr,
+            rel_bowl_curr,
+            phase_curr,
+        ],
+        axis=1,
     ).astype(np.float32)
     next_obj_state = np.concatenate(
-        [rel_cheese_next, rel_bowl_next, phase_next], axis=1
+        [
+            cheese_arr,
+            bowl_arr,
+            rel_cheese_next,
+            rel_bowl_next,
+            phase_next,
+        ],
+        axis=1,
     ).astype(np.float32)
 
     rewards = np.zeros(T, dtype=np.float32)

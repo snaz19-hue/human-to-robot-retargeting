@@ -13,3 +13,4 @@ libero-env/
 data/raw/
 checkpoints/
 data/demos.hdf5
+data/demos_closed_loop.hdf5
