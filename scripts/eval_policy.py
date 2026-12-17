@@ -148,7 +148,24 @@ def parse_args():
         default=20,
         help="Frames per second for --video.",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--skip_record_steps",
+        type=int,
+        default=0,
+        help="Skip the first N video frames while still applying policy actions.",
+    )
+    parser.add_argument(
+        "--post_success_steps",
+        type=int,
+        default=0,
+        help="Continue policy actions and video recording for N steps after success or done.",
+    )
+    args = parser.parse_args()
+    if args.skip_record_steps < 0:
+        parser.error("--skip_record_steps must be non-negative.")
+    if args.post_success_steps < 0:
+        parser.error("--post_success_steps must be non-negative.")
+    return args
 
 
 def main():
@@ -195,16 +212,17 @@ def main():
 
             video_writer = None
             if args.video is not None:
-                frame = env.sim.render(
-                    height=256, width=256, camera_name="agentview"
-                )[::-1]
                 fourcc = cv2.VideoWriter_fourcc(*"mp4v")
                 video_writer = cv2.VideoWriter(
                     str(args.video), fourcc, float(args.video_fps), (256, 256)
                 )
                 if not video_writer.isOpened():
                     raise RuntimeError(f"Could not open video writer: {args.video}")
-                video_writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+                if args.skip_record_steps == 0:
+                    frame = env.sim.render(
+                        height=256, width=256, camera_name="agentview"
+                    )[::-1]
+                    video_writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
 
             ep_reward = 0.0
             ep_success = False
@@ -218,8 +236,15 @@ def main():
             bilateral_contact_steps = 0
             rotation_delta = None
             transport_settle_steps = 0
+            completion_step = None
+            report_end_eef = None
+            report_cheese_pos = None
+            report_bowl_pos = None
 
-            for step_idx in range(args.max_steps):
+            for step_idx in range(args.max_steps + args.post_success_steps):
+                if step_idx >= args.max_steps and completion_step is None:
+                    break
+
                 phase = phase_for_step(step_idx)
                 policy_obs = build_policy_obs(obs, phase=phase)
                 action = predict_action(policy, policy_obs)
@@ -285,9 +310,18 @@ def main():
                             np.asarray(obs["robot0_eef_pos"], dtype=np.float32)[:3],
                             gripper=-1.0,
                         )
-                gripper_cmds.append(float(action[6]))
+                if completion_step is None:
+                    gripper_cmds.append(float(action[6]))
+                is_post_success_step = completion_step is not None
+                if is_post_success_step:
+                    action = np.array(action, copy=True)
+                    action[2] = max(float(action[2]), 0.2)
+                    action[6] = -1.0
                 obs, reward, done, info = env.step(action)
-                if video_writer is not None:
+                if (
+                    video_writer is not None
+                    and step_idx + 1 >= args.skip_record_steps
+                ):
                     frame = env.sim.render(
                         height=256, width=256, camera_name="agentview"
                     )[::-1]
@@ -299,7 +333,8 @@ def main():
                     and action[6] < 0.0
                 ):
                     if bool(env.env._check_success()):
-                        ep_success = True
+                        if not is_post_success_step:
+                            ep_success = True
                     else:
                         transport_state = "settle"
                 if args.trace:
@@ -352,29 +387,55 @@ def main():
                     }
                     print(f"TRACE {json.dumps(trace_row, separators=(',', ':'))}")
 
-                ep_reward += float(reward)
+                if not is_post_success_step:
+                    ep_reward += float(reward)
+                    if (
+                        bool(info.get("success", False))
+                        or float(reward) >= 1.0
+                        or (args.scripted_transport and bool(env.env._check_success()))
+                    ):
+                        ep_success = True
+
+                if completion_step is None and (done or ep_success):
+                    completion_step = step_idx
+                    report_end_eef = end_eef.copy()
+                    report_cheese_pos = np.asarray(
+                        obs["cream_cheese_1_pos"], dtype=np.float32
+                    ).reshape(-1)[:3].copy()
+                    report_bowl_pos = np.asarray(
+                        obs["akita_black_bowl_1_pos"], dtype=np.float32
+                    ).reshape(-1)[:3].copy()
                 if (
-                    bool(info.get("success", False))
-                    or float(reward) >= 1.0
-                    or (args.scripted_transport and bool(env.env._check_success()))
+                    completion_step is not None
+                    and step_idx - completion_step >= args.post_success_steps
                 ):
-                    ep_success = True
-                if done or ep_success:
                     break
 
-            eef_disp = float(np.linalg.norm(end_eef - start_eef))
+            report_end_eef = end_eef if report_end_eef is None else report_end_eef
+            report_cheese_pos = (
+                obs.get("cream_cheese_1_pos", [0.109, 0.107, 0.935])
+                if report_cheese_pos is None
+                else report_cheese_pos
+            )
+            report_bowl_pos = (
+                obs.get("akita_black_bowl_1_pos", [-0.088, -0.040, 0.970])
+                if report_bowl_pos is None
+                else report_bowl_pos
+            )
+            eef_disp = float(np.linalg.norm(report_end_eef - start_eef))
             mean_grip = float(np.mean(gripper_cmds)) if gripper_cmds else 0.0
-            c_pos = np.asarray(obs.get("cream_cheese_1_pos", [0.109, 0.107, 0.935]), dtype=np.float32).reshape(-1)[:3]
-            b_pos = np.asarray(obs.get("akita_black_bowl_1_pos", [-0.088, -0.040, 0.970]), dtype=np.float32).reshape(-1)[:3]
-            d_cheese = float(np.linalg.norm(end_eef - c_pos))
-            d_bowl = float(np.linalg.norm(end_eef - b_pos))
+            c_pos = np.asarray(report_cheese_pos, dtype=np.float32).reshape(-1)[:3]
+            b_pos = np.asarray(report_bowl_pos, dtype=np.float32).reshape(-1)[:3]
+            d_cheese = float(np.linalg.norm(report_end_eef - c_pos))
+            d_bowl = float(np.linalg.norm(report_end_eef - b_pos))
             successes += int(ep_success)
             total_rewards.append(ep_reward)
             print(
                 f"Episode {ep + 1}/{args.episodes}: "
                 f"reward={ep_reward:.3f} success={ep_success} "
                 f"eef_disp={eef_disp:.3f}m mean_grip={mean_grip:+.2f} "
-                f"end_eef={np.round(end_eef, 3).tolist()} d_cheese={d_cheese:.3f}m d_bowl={d_bowl:.3f}m"
+                f"end_eef={np.round(report_end_eef, 3).tolist()} "
+                f"d_cheese={d_cheese:.3f}m d_bowl={d_bowl:.3f}m"
             )
             if video_writer is not None:
                 video_writer.release()
